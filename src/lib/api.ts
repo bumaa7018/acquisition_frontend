@@ -536,6 +536,13 @@ export const authApi = {
 }
 
 // ── Users ────────────────────────────────────────────
+export type UserLookup = {
+  exists: boolean
+  is_member?: boolean
+  linkable?: boolean
+  user?: { id: string; username: string; first_name: string; last_name: string; email: string; is_active: boolean }
+}
+
 export const usersApi = {
   list: (params?: { page?: number; page_size?: number; search?: string; role?: string; is_active?: boolean; sort?: string; order?: 'asc' | 'desc' }) =>
     api.get<PaginatedResponse<User>>('/users', { params }).then(r => ({
@@ -545,8 +552,13 @@ export const usersApi = {
   getById: (id: string) => api.get<ApiResponse<User>>(`/users/${id}`).then(r => normalizeUser(r.data.data)),
   // role_ids — backend хэрэглэгчийг үүсгэхтэй зэрэг ролиудыг оноож,
   // олгох эрхгүй роль дурдвал хэрэглэгчийг ҮҮСГЭХГҮЙ (хагас биелэхээс сэргийлнэ).
-  create: (body: { username: string; email: string; password: string; first_name?: string; last_name?: string; position?: string; employee_id?: string; employee?: EmployeePayload; is_active?: boolean; role_ids?: string[] }) =>
+  // link_existing: username-аар олдсон (өөр системийн) бүртгэлийг энэ системд холбоно —
+  // нууц үг, нэр өөрчлөгдөхгүй; зөвхөн role_ids ба is_active хэрэглэгдэнэ.
+  create: (body: { username?: string; email?: string; password?: string; first_name?: string; last_name?: string; position?: string; employee_id?: string; employee?: EmployeePayload; is_active?: boolean; role_ids?: string[]; link_existing?: boolean }) =>
     api.post<ApiResponse<User>>('/users', body).then(r => normalizeUser(r.data.data)),
+  // Нэвтрэх нэрээр бүртгэл байгаа эсэх (бусад систем, идэвхгүй бүртгэл орно).
+  lookup: (username: string) =>
+    api.get<ApiResponse<UserLookup>>('/users/lookup', { params: { username } }).then(r => r.data.data),
   update: (id: string, body: Partial<{ username: string; email: string; first_name: string; last_name: string; position: string; is_active: boolean }>) =>
     api.put<ApiResponse<User>>(`/users/${id}`, body).then(r => normalizeUser(r.data.data)),
   changePassword: (id: string, password: string) =>

@@ -160,6 +160,11 @@ export function EmployeeSelect({
                   {employee.position_name && (
                     <span className="text-[11px] text-slate-400 dark:text-slate-500">{employee.department_name ? `${employee.department_name} · ` : ""}{employee.position_name}</span>
                   )}
+                  {employee.user_id && (
+                    <span className="block text-[11px] text-[#02c0ce]">
+                      Хэрэглэгчтэй{employee.username ? `: ${employee.username}` : ""}
+                    </span>
+                  )}
                 </button>
               ))
             )}

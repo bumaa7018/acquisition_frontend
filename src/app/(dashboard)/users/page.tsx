@@ -66,6 +66,8 @@ const passwordField = z
   .regex(/[A-Z]/, "Нэг том латин үсэг байх шаардлагатай")
   .regex(/[0-9]/, "Нэг тоо байх шаардлагатай");
 
+const USERNAME_RE = /^[a-zA-Z0-9_]+$/;
+
 const createSchema = z
   .object({
     first_name: z.string().trim().optional(),
@@ -236,6 +238,10 @@ function RolePicker({
 export default function UsersPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState({ id: "", label: "" });
+  // Холбох горимын идэвхитэй эсэх (sd_user.is_active — бүх системд нийтлэг).
+  const [linkActive, setLinkActive] = useState(true);
+  // Нэвтрэх нэрээр олдсон бүртгэл: debounce хийж backend-ээс шалгана.
+  const [debouncedUsername, setDebouncedUsername] = useState("");
   const [createRoles, setCreateRoles] = useState<string[]>([]);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [editRoles, setEditRoles] = useState<string[]>([]);
@@ -338,6 +344,8 @@ export default function UsersPage() {
   function resetForms() {
     setShowCreate(false);
     setSelectedEmployee({ id: "", label: "" });
+    setLinkActive(true);
+    setDebouncedUsername("");
     setCreateRoles([]);
     setEditingUser(null);
     setEditRoles([]);
@@ -364,6 +372,24 @@ export default function UsersPage() {
       resetForms();
     },
     onError: (err) => toast.error(getApiError(err, "Үүсгэхэд алдаа гарлаа")),
+  });
+
+  // Username-аар олдсон одоо байгаа бүртгэлийг энэ системд холбоно:
+  // зөвхөн роль ба идэвхитэй эсэх тохируулагдана.
+  const linkMutation = useMutation({
+    mutationFn: () =>
+      usersApi.create({
+        username: debouncedUsername,
+        link_existing: true,
+        is_active: linkActive,
+        role_ids: createRoles,
+      }),
+    onSuccess: () => {
+      toast.success("Хэрэглэгч энэ системд холбогдлоо");
+      queryClient.invalidateQueries({ queryKey: ["users"] });
+      resetForms();
+    },
+    onError: (err) => toast.error(getApiError(err, "Холбоход алдаа гарлаа")),
   });
 
   const deleteMutation = useMutation({
@@ -435,11 +461,38 @@ export default function UsersPage() {
     handleSubmit,
     reset,
     setValue,
+    watch,
     formState: { errors },
   } = useForm<CreateForm>({
     resolver: zodResolver(createSchema),
     defaultValues: { is_active: true },
   });
+
+  const usernameInput = (watch("username") ?? "").trim();
+  const usernameValid = USERNAME_RE.test(usernameInput) && usernameInput.length >= 3;
+  useEffect(() => {
+    if (!usernameValid) {
+      setDebouncedUsername("");
+      return;
+    }
+    const t = setTimeout(() => setDebouncedUsername(usernameInput), 400);
+    return () => clearTimeout(t);
+  }, [usernameInput, usernameValid]);
+
+  const { data: lookup, isFetching: lookupFetching } = useQuery({
+    queryKey: ["user-lookup", debouncedUsername],
+    queryFn: () => usersApi.lookup(debouncedUsername),
+    enabled: showCreate && !!debouncedUsername,
+    staleTime: 0,
+    gcTime: 0,
+  });
+  // Бичиж дууссан, debounce хүлээж буй эсвэл хариу ирээгүй үед шийдвэр гаргахгүй.
+  const lookupPending =
+    usernameValid && (debouncedUsername !== usernameInput || lookupFetching || !lookup);
+  const linkMode =
+    !lookupPending && !!lookup?.exists && !!lookup.linkable && !lookup.is_member;
+  const lookupBlocked = !lookupPending && !!lookup?.exists && !linkMode;
+  const newMode = usernameValid && !lookupPending && !lookup?.exists;
 
   // Ажилтан сонгоход ажилтны бүртгэлд аль хэдийн байгаа мэдээллээр (овог, нэр,
   // албан тушаал, имэйл) маягтыг бөглөнө. Хоосон утга дээр бичсэнийг дарахгүй;
@@ -503,7 +556,6 @@ export default function UsersPage() {
   const fields: [keyof CreateForm, string, string, string][] = [
     ["last_name", "Овог", "text", "family-name"],
     ["first_name", "Нэр", "text", "given-name"],
-    ["username", "Хэрэглэгчийн нэр (username)", "text", "off"],
     ["position", "Албан тушаал", "text", "off"],
     ["email", "Имэйл", "email", "off"],
   ];
@@ -634,34 +686,89 @@ export default function UsersPage() {
           open={showCreate && perms.create}
           title="Шинэ хэрэглэгч"
           onClose={resetForms}
-          busy={createMutation.isPending}
+          busy={createMutation.isPending || linkMutation.isPending}
           size="lg"
         >
             <form
-              onSubmit={handleSubmit((d) => createMutation.mutate(d))}
+              onSubmit={
+                linkMode
+                  ? (e) => {
+                      e.preventDefault();
+                      linkMutation.mutate();
+                    }
+                  : handleSubmit((d) => createMutation.mutate(d))
+              }
               className="grid grid-cols-2 gap-4"
               autoComplete="off"
             >
               <div className="col-span-2">
                 <label className="mb-1.5 block text-[12px] font-medium text-slate-600 dark:text-slate-300">
-                  Ажилтан *
+                  Хэрэглэгчийн нэр (username) *
                 </label>
-                <EmployeeSelect
-                  selectedId={selectedEmployee.id}
-                  selectedLabel={selectedEmployee.label}
-                  onSelect={(id, label, employee) => {
-                    setSelectedEmployee({ id, label });
-                    fillFromEmployee(employee);
-                  }}
-                  onClear={() => setSelectedEmployee({ id: "", label: "" })}
-                  placeholder="Ажилтан хайх…"
+                <input
+                  type="text"
+                  autoComplete="off"
+                  {...register("username")}
+                  className={inputCls}
                 />
-                {!selectedEmployee.id && (
+                {errors.username ? (
                   <p className="mt-1 text-[11px] text-[#f1556c]">
-                    Хэрэглэгч үүсгэхийн өмнө ажилтан сонгоно уу
+                    {errors.username.message}
                   </p>
-                )}
+                ) : lookupPending ? (
+                  <p className="mt-1 text-[11px] text-slate-400">Шалгаж байна…</p>
+                ) : null}
               </div>
+
+              {linkMode && lookup?.user && (
+                <div className="col-span-2 rounded-lg border border-[#02c0ce]/30 bg-[#02c0ce]/5 px-3 py-2.5 text-[12px] text-slate-600 dark:text-slate-300">
+                  <div className="font-medium">
+                    «{lookup.user.username}» —{" "}
+                    {`${lookup.user.last_name ?? ""} ${lookup.user.first_name ?? ""}`.trim() || "нэргүй"}
+                    {lookup.user.email ? ` · ${lookup.user.email}` : ""}
+                  </div>
+                  <div className="mt-1">
+                    Энэ нэвтрэх нэртэй бүртгэл өөр системд байна
+                    {lookup.user.is_active ? "" : " (одоогоор идэвхигүй)"}. Шинээр
+                    үүсгэхгүй — энэ системд холбоно. Нууц үг, нэр өөрчлөгдөхгүй.
+                    Доороос роль болон идэвхитэй эсэхийг тохируулна уу.
+                  </div>
+                  <div className="mt-1 text-slate-500 dark:text-slate-400">
+                    Анхаар: «Идэвхитэй» төлөв бүх системд нийтлэг.
+                  </div>
+                </div>
+              )}
+              {lookupBlocked && (
+                <div className="col-span-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-700 dark:border-amber-400/40 dark:bg-amber-400/10 dark:text-amber-300">
+                  {lookup?.is_member
+                    ? "Энэ хэрэглэгч энэ системд аль хэдийн бүртгэлтэй байна. Жагсаалтаас хайж засна уу."
+                    : "Энэ нэвтрэх нэртэй бүртгэл байна, гэвч та түүнийг энэ системд холбох эрхгүй."}
+                </div>
+              )}
+
+              {newMode && (
+                <div className="col-span-2">
+                  <label className="mb-1.5 block text-[12px] font-medium text-slate-600 dark:text-slate-300">
+                    Ажилтан *
+                  </label>
+                  <EmployeeSelect
+                    selectedId={selectedEmployee.id}
+                    selectedLabel={selectedEmployee.label}
+                    onSelect={(id, label, employee) => {
+                      setSelectedEmployee({ id, label });
+                      fillFromEmployee(employee);
+                    }}
+                    onClear={() => setSelectedEmployee({ id: "", label: "" })}
+                    placeholder="Ажилтан хайх…"
+                  />
+                  {!selectedEmployee.id && (
+                    <p className="mt-1 text-[11px] text-[#f1556c]">
+                      Хэрэглэгч үүсгэхийн өмнө ажилтан сонгоно уу
+                    </p>
+                  )}
+                </div>
+              )}
+              {newMode && (<>
               {fields.map(([field, label, type, autoComplete]) => (
                 <div key={field}>
                   <label className="mb-1.5 block text-[12px] font-medium text-slate-600 dark:text-slate-300">
@@ -720,7 +827,9 @@ export default function UsersPage() {
                   </p>
                 )}
               </div>
+              </>)}
 
+              {(linkMode || newMode) && (<>
               <div className="col-span-2 border-t border-slate-100 dark:border-[#37394d]" />
 
               <div className="col-span-2">
@@ -739,7 +848,9 @@ export default function UsersPage() {
                 <label className="flex w-fit cursor-pointer select-none items-center gap-3">
                   <input
                     type="checkbox"
-                    {...register("is_active")}
+                    {...(linkMode
+                      ? { checked: linkActive, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setLinkActive(e.target.checked) }
+                      : register("is_active"))}
                     className="sr-only peer"
                   />
                   <div className="relative h-5 w-9 rounded-full bg-slate-200 transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:bg-[#02c0ce] peer-checked:after:translate-x-4 dark:bg-[#37394d]" />
@@ -748,14 +859,28 @@ export default function UsersPage() {
                   </span>
                 </label>
               </div>
+              </>)}
 
               <div className="col-span-2 flex gap-2 pt-1">
                 <button
                   type="submit"
-                  disabled={createMutation.isPending || !selectedEmployee.id}
+                  disabled={
+                    createMutation.isPending ||
+                    linkMutation.isPending ||
+                    lookupPending ||
+                    lookupBlocked ||
+                    !usernameValid ||
+                    (linkMode ? createRoles.length === 0 : !selectedEmployee.id)
+                  }
                   className={primaryBtn}
                 >
-                  {createMutation.isPending ? "Үүсгэж байна…" : "Үүсгэх"}
+                  {linkMode
+                    ? linkMutation.isPending
+                      ? "Холбож байна…"
+                      : "Системд холбох"
+                    : createMutation.isPending
+                      ? "Үүсгэж байна…"
+                      : "Үүсгэх"}
                 </button>
                 <button type="button" onClick={resetForms} className={secondaryBtn}>
                   Болих
