@@ -633,6 +633,19 @@ function toNumericId(v: unknown): number | undefined {
 
 export const departmentApi = {
   list: (params?: HRListParams) => api.get<PaginatedResponse<Department>>('/departments', { params }).then(r => r.data),
+  /** Бүх алба хэлтэс. Backend page_size-ийг 100-аар хязгаарладаг (100-аас их
+   *  бол 20 болгодог) тул 100-аар хуудаслан бүгдийг нь татна. */
+  listAll: async (params?: Omit<HRListParams, 'page' | 'page_size'>): Promise<Department[]> => {
+    const pageSize = 100;
+    const first = await departmentApi.list({ ...params, page: 1, page_size: pageSize });
+    const out = [...(first.data ?? [])];
+    const pages = first.total_pages || Math.ceil((first.total ?? 0) / pageSize);
+    for (let page = 2; page <= pages; page++) {
+      const r = await departmentApi.list({ ...params, page, page_size: pageSize });
+      out.push(...(r.data ?? []));
+    }
+    return out;
+  },
   create: (body: DepartmentPayload) => api.post<ApiResponse<Department>>('/departments', { ...body, organization_id: toNumericId(body.organization_id) }).then(r => r.data.data),
   update: (id: string, body: Partial<DepartmentPayload>) => api.put<ApiResponse<Department>>(`/departments/${id}`, { ...body, organization_id: toNumericId(body.organization_id) }).then(r => r.data.data),
   delete: (id: string) => api.delete(`/departments/${id}`),
