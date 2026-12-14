@@ -215,7 +215,7 @@ export default function PrintMapDialog({
   });
   const { data: departments = [], isFetched: departmentsFetched } = useQuery({
     queryKey: ["departments", "options"],
-    queryFn: () => departmentApi.list({ page_size: 200 }).then((r) => r.data ?? []),
+    queryFn: () => departmentApi.listAll(),
     staleTime: 5 * 60_000,
   });
   const droneQueries = useQueries({
