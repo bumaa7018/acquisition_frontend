@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import { isExternalAuthorization } from "@/lib/server-auth";
+import {
+  constructionTypeText,
+  decreeKey,
+  decreeText,
+  fetchParcelDecrees,
+} from "@/lib/server/report-fields";
 
 export const runtime = "nodejs";
 
@@ -62,7 +68,7 @@ export async function GET(
 
   try {
     // 1. Бүх мэдээллийг зэрэг татах
-    const [acqRes, compsRes, assetsRes, parcels] = await Promise.all([
+    const [acqRes, compsRes, assetsRes, parcels, decrees] = await Promise.all([
       backendFetch(`/api/v1/land-acquisitions/${id}`, token),
       backendFetch(`/api/v1/land-acquisitions/${id}/compensations`, token),
       backendFetch(
@@ -70,6 +76,7 @@ export async function GET(
         token,
       ),
       fetchAllParcels(id, token),
+      fetchParcelDecrees((url) => backendFetch(url, token)),
     ]);
 
     const acq: AnyRow = acqRes.data;
@@ -111,12 +118,7 @@ export async function GET(
     // template-д хэдэн дата мөр байгааг тодорхойлох (5-р мөрөөс хойш)
     const lastTemplateRowNum = ws.lastRow?.number ?? 5;
 
-    // 5. НЗД-ын захирамжийн мэдээлэл
-    const decreePart = [acq.decree_date ?? "", acq.decree_number ?? ""]
-      .filter(Boolean)
-      .join(" ");
-
-    // 6. Мөр бүрийн утгыг бэлтгэх
+    // 5. Мөр бүрийн утгыг бэлтгэх
     const allRowValues: (string | number | null)[][] = parcels.map(
       (p: AnyRow, idx: number) => {
         const detail: AnyRow = parcelDetailResults[idx]?.data?.detail ?? null;
@@ -173,9 +175,9 @@ export async function GET(
         return [
           null, // A (1)
           idx + 1, // B №
-          acq.construction_type_name || "", // C
+          constructionTypeText(acq), // C
           acq.acquisition_name || "", // D
-          decreePart, // E
+          decreeText(decrees.get(decreeKey(id, p.parcel_id)), acq), // E
           holderFull, // F
           // G Хаяг — нэгж талбарын табтай ижил: нэгжийн НЭР, гудамж, хашаа.
           [p.au1_name, p.au2_name, p.au3_name, p.address_streetname, p.address_khashaa]
@@ -198,7 +200,7 @@ export async function GET(
       },
     );
 
-    // 7. Template-ийн дата мөрүүдийг (5-р мөрөөс хойш) шинэ өгөгдлөөр дарж бичих
+    // 6. Template-ийн дата мөрүүдийг (5-р мөрөөс хойш) шинэ өгөгдлөөр дарж бичих
     for (let idx = 0; idx < allRowValues.length; idx++) {
       const rowNum = 5 + idx;
       const rowVals = allRowValues[idx];
@@ -213,7 +215,7 @@ export async function GET(
       row.commit();
     }
 
-    // 8. Үлдсэн template дата мөрүүдийг цэвэрлэх
+    // 7. Үлдсэн template дата мөрүүдийг цэвэрлэх
     for (let r = 5 + allRowValues.length; r <= lastTemplateRowNum; r++) {
       const row = ws.getRow(r);
       for (let c = 1; c <= 19; c++) {
@@ -222,7 +224,7 @@ export async function GET(
       row.commit();
     }
 
-    // 9. Excel binary буцаах
+    // 8. Excel binary буцаах
     const buffer = await workbook.xlsx.writeBuffer();
     const safeName = (acq.acquisition_name || id).replace(
       /[/\\?%*:|"<>]/g,

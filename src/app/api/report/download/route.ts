@@ -1,6 +1,12 @@
 import { NextRequest } from "next/server";
 import path from "path";
 import { isExternalAuthorization } from "@/lib/server-auth";
+import {
+  constructionTypeText,
+  decreeKey,
+  decreeText,
+  fetchParcelDecrees,
+} from "@/lib/server/report-fields";
 
 export const runtime = "nodejs";
 
@@ -123,6 +129,8 @@ export async function GET(request: NextRequest) {
       // ── 2. Excel үүсгэх ─────────────────────────────────────────────────────
       await write({ type: "generating" });
 
+      const decrees = await fetchParcelDecrees((url) => backendFetch(url, token));
+
       const ExcelJS = (await import("exceljs")).default;
       const templatePath = path.join(
         process.cwd(),
@@ -155,14 +163,15 @@ export async function GET(request: NextRequest) {
           .filter(Boolean)
           .join(", ");
 
-        const decreePart = [r.decree_date ?? "", r.decree_number ?? ""]
-          .filter(Boolean)
-          .join(" / ");
+        const decreePart = decreeText(
+          decrees.get(decreeKey(r.acquisition_id, r.parcel_id)),
+          r,
+        );
 
         const rowValues: (string | number | null)[] = [
           null,
           idx + 1,
-          r.construction_type_name || "",
+          constructionTypeText(r),
           r.acquisition_name || "",
           decreePart,
           holderFull,
