@@ -9,6 +9,7 @@ import {
   type Gchh2Work,
   type ReleaseBreakdown,
 } from "@/lib/server/gchh2-report";
+import { decreeKey, fetchParcelDecrees } from "@/lib/server/report-fields";
 
 export const runtime = "nodejs";
 
@@ -159,6 +160,7 @@ const newStats = (): WorkStats => ({
 interface ApiCompensation {
   parcel_id?: string;
   compensation_type?: string;
+  valuation_type?: string;
   amount?: number;
   status?: string;
 }
@@ -170,6 +172,23 @@ interface CompInfo {
   apprSwap: number;
   /** Батлагдаагүй (pending) — "төсөөллийн үнэлгээ" */
   pending: number;
+  /** Бүх төлөвийн нийлбэр — сонгосон үнэлгээний урсгалыг танихад */
+  sum: number;
+}
+
+const emptyComp = (): CompInfo => ({ apprCash: 0, apprSwap: 0, pending: 0, sum: 0 });
+
+/** Нэгж талбар → үнэлгээний урсгал (asset/independent/mika) → олговор */
+type CompMap = Map<string, Map<string, CompInfo>>;
+
+/**
+ * СОНГОСОН үнэлгээний урсгалын олговор. Тайлангийн мөрийн `total_comp` нь зөвхөн
+ * сонгосон урсгалынх тул түүнтэй таарсныг авна — бүгдийг нэмбэл дүн давхардана.
+ */
+function selectedComp(flows: Map<string, CompInfo> | undefined, total: number | null): CompInfo {
+  if (!flows) return emptyComp();
+  const match = Array.from(flows.values()).find((f) => Math.abs(f.sum - (total ?? 0)) < 1);
+  return match ?? flows.get("asset") ?? emptyComp();
 }
 
 /**
@@ -183,39 +202,39 @@ interface CompInfo {
 async function fetchCompensations(
   token: string,
   acquisitionIds: string[],
-): Promise<Map<string, CompInfo>> {
-  const byParcel = new Map<string, CompInfo>();
+): Promise<CompMap> {
+  const byParcel: CompMap = new Map();
   const CHUNK = 5;
-  const PAGE = 500;
   for (let i = 0; i < acquisitionIds.length; i += CHUNK) {
     const chunk = acquisitionIds.slice(i, i + CHUNK);
     const lists = await Promise.all(
       chunk.map(async (id) => {
-        const out: ApiCompensation[] = [];
-        for (let p = 1; p <= 50; p++) {
-          const res = await backendGet<{ data?: ApiCompensation[]; total_pages?: number }>(
-            `/api/v1/compensations?acquisition_id=${id}&page=${p}&page_size=${PAGE}`,
-            token,
-          ).catch(() => ({ data: [], total_pages: 1 }));
-          out.push(...(res.data ?? []));
-          if (p >= (res.total_pages ?? 1)) break;
-        }
-        return out;
+        // Алдааг залгихгүй: дүн нь чимээгүй 0 болсон мэдээ гарахаас сэргийлнэ.
+        const res = await backendGet<{ data?: ApiCompensation[] }>(
+          `/api/v1/land-acquisitions/${id}/compensations`,
+          token,
+        );
+        return { id, rows: res.data ?? [] };
       }),
     );
-    for (const rows of lists) {
+    for (const { id, rows } of lists) {
       for (const c of rows) {
         const pid = c.parcel_id;
         if (!pid) continue;
-        const info = byParcel.get(pid) ?? { apprCash: 0, apprSwap: 0, pending: 0 };
+        const key = decreeKey(id, pid);
+        const flows = byParcel.get(key) ?? new Map<string, CompInfo>();
+        const flow = c.valuation_type || "asset";
+        const info = flows.get(flow) ?? emptyComp();
         const amt = c.amount ?? 0;
+        info.sum += amt;
         if (c.status === "approved") {
           if (c.compensation_type === "land_grant") info.apprSwap += amt;
           else info.apprCash += amt;
         } else if (c.status !== "rejected") {
           info.pending += amt;
         }
-        byParcel.set(pid, info);
+        flows.set(flow, info);
+        byParcel.set(key, flows);
       }
     }
   }
@@ -311,9 +330,10 @@ export async function GET(request: NextRequest) {
     }
 
     // ── 2b. Нэгж талбарын задаргаа (чөлөөлөлтийн мэдээ) ───────────────────
-    const [allRows, compByParcel] = await Promise.all([
+    const [allRows, compByParcel, decrees] = await Promise.all([
       fetchAllReportParcels(q.toString(), token),
       fetchCompensations(token, list.map((a) => a.id)),
+      fetchParcelDecrees((path) => backendGet(path, token)),
     ]);
 
     // Хуваах он: сонгосон онуудын ХАМГИЙН СҮҮЛИЙНХ (заагаагүй бол өнөөдрийн).
@@ -329,7 +349,8 @@ export async function GET(request: NextRequest) {
       statsByAcq.set(p.acquisition_id, s);
       s.totalCount += 1;
       const area = p.acquisition_area_m2;
-      const c = compByParcel.get(p.parcel_id) ?? { apprCash: 0, apprSwap: 0, pending: 0 };
+      const key = decreeKey(p.acquisition_id, p.parcel_id);
+      const c = selectedComp(compByParcel.get(key), p.total_comp);
       // Батлагдсан олговор нь ЖИНХЭНЭ олгосон дүн (pending нь зөвхөн төсөөлөл)
       const paid = c.apprCash + c.apprSwap;
       const yearOf = (d: string | null) =>
@@ -344,7 +365,9 @@ export async function GET(request: NextRequest) {
         // Олговоргүй чөлөөлсөн = газар эзэмших/ашиглах ЭРХИЙГ ЦУЦАЛСАН (M,N)
         else addCA(b.revoked, area);
         addCAM(b.total, area, paid);
-        if (p.decree_number) s.basis.add(p.decree_number);
+        const linked = decrees.get(key);
+        if (linked) linked.forEach((d) => s.basis.add(d.number));
+        else if (p.decree_number) s.basis.add(p.decree_number);
       } else if (p.status === ST_REMOVED) {
         // Нөлөөллөөс гаргасан — чөлөөлсөнтэй ижил он хуваалтаар
         const b = yearOf(p.status_date) >= pivotYear ? s.current : s.before;
