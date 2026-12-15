@@ -246,7 +246,7 @@ export default function MyAcquisitionsPage() {
                         </span>
                       </td>
                       <td className="px-5 py-3.5 align-top">
-                        {land.status === ACQ_STATUS.CONFIRMED ? (
+                        {locked ? (
                           <span
                             title="Баталгаажсан чөлөөлөлтийн дэлгэрэнгүй мэдээлэлд хандах боломжгүй"
                             className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap cursor-not-allowed select-none"
