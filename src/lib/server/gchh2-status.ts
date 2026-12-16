@@ -19,3 +19,14 @@ const GROUP_BY_STATUS: Record<number, Gchh2Group> = {
 export function gchh2Group(status: number, approvedAmount: number): Gchh2Group {
   return GROUP_BY_STATUS[status] ?? (approvedAmount > 0 ? "valued" : "unvalued");
 }
+
+/** Төлөвийн огноо мэдээний оноос өмнө / тухайн онд / хойно. Огноогүй бол тухайн онд тооцно. */
+export function gchh2Period(
+  statusDate: string | null,
+  pivotYear: number,
+): "before" | "current" | "after" {
+  if (!statusDate) return "current";
+  const year = new Date(statusDate).getUTCFullYear();
+  if (year === pivotYear) return "current";
+  return year < pivotYear ? "before" : "after";
+}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gchh2Group } from "../src/lib/server/gchh2-status.ts";
+import { gchh2Group, gchh2Period } from "../src/lib/server/gchh2-status.ts";
 
 test("төлөв бүр мэдээний зөв баганад орно", () => {
   const want = {
@@ -19,4 +19,11 @@ test("батлагдсан олговортой чөлөөлөөгүй талб�
 
 test("танигдаагүй төлөв мэдээнээс алга болохгүй", () => {
   assert.equal(gchh2Group(999, 0), "unvalued");
+});
+
+test("төлөвийн огноог мэдээний оноор өмнө / онд / хойно гэж хуваана", () => {
+  assert.equal(gchh2Period("2025-12-31T00:00:00Z", 2026), "before");
+  assert.equal(gchh2Period("2026-01-01T00:00:00Z", 2026), "current");
+  assert.equal(gchh2Period("2026-03-01T00:00:00Z", 2025), "after");
+  assert.equal(gchh2Period(null, 2026), "current");
 });
