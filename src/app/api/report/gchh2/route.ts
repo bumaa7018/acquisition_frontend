@@ -9,6 +9,7 @@ import {
   type Gchh2Work,
   type ReleaseBreakdown,
 } from "@/lib/server/gchh2-report";
+import { gchh2Group, gchh2Period } from "@/lib/server/gchh2-status";
 import { decreeKey, fetchParcelDecrees } from "@/lib/server/report-fields";
 
 export const runtime = "nodejs";
@@ -86,14 +87,6 @@ function formatSpecialists(list: ApiAssignee[] | null | undefined): string {
 }
 
 const UNCATEGORIZED = "Ангилалгүй";
-
-// ── Нэгж талбарын статусын код (parcel_status) ────────────────────────────
-const ST_PENDING = 0; // Хүлээгдэж буй
-const ST_NEGOTIATING = 1; // Зөвшилцөх шатандаа  → "Чөлөөлөх шатандаа"
-const ST_VALUATION = 2; // Үнэлгээ хийх
-const ST_REMOVED = 3; // Нөлөөлөгдсөн гарсан  → "Нөлөөллөөс гаргасан"
-const ST_REJECTED = 4; // Татгалзсан
-const ST_RELEASED = 5; // Чөлөөлсөн
 
 interface ReportParcel {
   parcel_id: string;
@@ -286,6 +279,7 @@ export async function GET(request: NextRequest) {
     "general_category_id",
     "sub_category_id",
     "assigned_user_id",
+    "au2_code",
   ];
   for (const k of pass) {
     const v = sp.get(k);
@@ -330,8 +324,12 @@ export async function GET(request: NextRequest) {
     }
 
     // ── 2b. Нэгж талбарын задаргаа (чөлөөлөлтийн мэдээ) ───────────────────
+    // Оны шүүлтийг ЭНД дамжуулахгүй: backend нь зөвхөн тухайн оны талбарыг буцаадаг
+    // тул "<он> оноос өмнө чөлөөлсөн" баганууд үргэлж хоосон гарна. Он нь доор хуваана.
+    const parcelQuery = new URLSearchParams(q);
+    parcelQuery.delete("year");
     const [allRows, compByParcel, decrees] = await Promise.all([
-      fetchAllReportParcels(q.toString(), token),
+      fetchAllReportParcels(parcelQuery.toString(), token),
       fetchCompensations(token, list.map((a) => a.id)),
       fetchParcelDecrees((path) => backendGet(path, token)),
     ]);
@@ -345,6 +343,9 @@ export async function GET(request: NextRequest) {
 
     const statsByAcq = new Map<string, WorkStats>();
     for (const p of allRows) {
+      const period = gchh2Period(p.status_date, pivotYear);
+      // Өнгөрсөн он сонгосон бол түүнээс хойшхи өөрчлөлт тэр оны мэдээнд орохгүй.
+      if (selectedYears.length > 0 && period === "after") continue;
       const s = statsByAcq.get(p.acquisition_id) ?? newStats();
       statsByAcq.set(p.acquisition_id, s);
       s.totalCount += 1;
@@ -353,12 +354,11 @@ export async function GET(request: NextRequest) {
       const c = selectedComp(compByParcel.get(key), p.total_comp);
       // Батлагдсан олговор нь ЖИНХЭНЭ олгосон дүн (pending нь зөвхөн төсөөлөл)
       const paid = c.apprCash + c.apprSwap;
-      const yearOf = (d: string | null) =>
-        d ? new Date(d).getUTCFullYear() : pivotYear;
 
-      if (p.status === ST_RELEASED) {
+      const group = gchh2Group(p.status, paid);
+      if (group === "released") {
         s.releasedCount += 1;
-        const b = yearOf(p.status_date) >= pivotYear ? s.current : s.before;
+        const b = period === "before" ? s.before : s.current;
         if (c.apprSwap > 0 && c.apprCash > 0) addCAM(b.both, area, paid);
         else if (c.apprCash > 0) addCAM(b.cash, area, paid);
         else if (c.apprSwap > 0) addCA(b.landSwap, area);
@@ -368,27 +368,25 @@ export async function GET(request: NextRequest) {
         const linked = decrees.get(key);
         if (linked) linked.forEach((d) => s.basis.add(d.number));
         else if (p.decree_number) s.basis.add(p.decree_number);
-      } else if (p.status === ST_REMOVED) {
+      } else if (group === "removed") {
         // Нөлөөллөөс гаргасан — чөлөөлсөнтэй ижил он хуваалтаар
-        const b = yearOf(p.status_date) >= pivotYear ? s.current : s.before;
+        const b = period === "before" ? s.before : s.current;
         addCA(b.removed, area);
         addCAM(b.total, area, paid);
-      } else if (p.status === ST_NEGOTIATING) {
+      } else if (group === "inProgress") {
         addCAM(s.inProgress, area, paid || c.pending);
-      } else if (p.status === ST_VALUATION) {
-        // Хөрөнгийн үнэлгээ ХИЙГДСЭН = батлагдсан үнэлгээтэй;
-        // хийгдээгүй бол pending дүн нь "төсөөллийн үнэлгээ" (AX)
-        if (paid > 0) addCAM(s.notValued, area, paid);
-        else addCAM(s.notUnvalued, area, c.pending);
-      } else if (p.status === ST_PENDING || p.status === ST_REJECTED) {
+      } else if (group === "valued") {
+        addCAM(s.notValued, area, paid || c.pending);
+      } else {
+        // Үнэлгээ хийгдээгүй — pending дүн нь "төсөөллийн үнэлгээ" (AX)
         addCAM(s.notUnvalued, area, c.pending);
       }
 
       // "<он> онд ЧӨЛӨӨЛӨХ" төлөвлөгөө = тухайн онд чөлөөлсөн + хараахан
       // чөлөөлөөгүй (өмнөх онуудад аль хэдийн чөлөөлөгдсөнийг оруулахгүй).
       const releasedBefore =
-        (p.status === ST_RELEASED || p.status === ST_REMOVED) &&
-        yearOf(p.status_date) < pivotYear;
+        (group === "released" || group === "removed") &&
+        period === "before";
       if (!releasedBefore) addCA(s.planned, area);
     }
     // Нийт чөлөөлөөгүй = үнэлгээтэй + үнэлгээгүй

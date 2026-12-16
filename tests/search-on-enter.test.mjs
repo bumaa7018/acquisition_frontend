@@ -14,6 +14,7 @@ function ev(key, tag = "INPUT", extra = {}) {
     target: {
       tagName: tag,
       getAttribute: (n) => extra.attrs?.[n] ?? null,
+      hasAttribute: (n) => extra.attrs?.[n] !== undefined,
     },
     nativeEvent: { isComposing: extra.isComposing ?? false },
     preventDefault() { prevented = true; },
@@ -53,6 +54,18 @@ test("товч/холбоос дээрх Enter нь тэдний өөрийн ү
   h.onKeyDown(ev("Enter", "BUTTON"));
   h.onKeyDown(ev("Enter", "A"));
   assert.equal(called, 0);
+});
+
+test("data-search-on-enter тэмдэгтэй товч дээрх Enter хайлт хийнэ", () => {
+  let called = 0;
+  const h = searchOnEnter(() => called++);
+  // Жишээ: он сонгогчийн гол товч — сонгоод шууд Enter дарна.
+  const attrs = { "data-search-on-enter": "" };
+  h.onKeyDown(ev("Enter", "BUTTON", { attrs }));
+  assert.equal(called, 1);
+  // Жагсаалт нь нээлттэй үед Enter сонголтод үлдэнэ.
+  h.onKeyDown(ev("Enter", "BUTTON", { attrs: { ...attrs, "aria-expanded": "true" } }));
+  assert.equal(called, 1);
 });
 
 test("IME үг баталгаажуулж буй Enter-ийг үл хэрэгснэ", () => {
